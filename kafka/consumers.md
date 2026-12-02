@@ -332,7 +332,7 @@ After we got to know the basic settings, we can get deeper into the process of l
     * `fetch.min.bytes` - the least data broker collects before it responds.
     * `fetch.max.wait.ms` - max wait for the minimum before broker answers with whatever it has (could be empty).
     * `fetch.max.bytes` and `max.partition.fetch.bytes` - cap the size of one response, in total and per partition.
-2. *Hand-out (consumer buffer -> the poll () loop)**. The `poll()` method first looks at the buffer. If the buffer has
+2. **Hand-out (consumer buffer -> the poll () loop)**. The `poll()` method first looks at the buffer. If the buffer has
    any records, it will return them capped by `max.poll.records` and the rest stays in the buffer for the next `poll()`.
    Only when the buffer is empty, the `poll()` will fetch and wait for results or timeout. The client will also fetch in
    the background while the code processes polled batch.

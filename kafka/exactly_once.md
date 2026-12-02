@@ -49,7 +49,7 @@ Getting a wrong sequence (sequence too high):
 * Producer logs this error.
 * Producer retries the batches in order.
 
-### How it (does not) fix the holes in batches
+### How it **does not** fix the holes in batches
 
 Again getting a wrong sequence:
 

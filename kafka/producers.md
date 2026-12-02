@@ -96,7 +96,7 @@ Method `send()` returns a `Future` object, so you can choose an approach:
 * Asynchronous send - invoke `send()` with a callback function.
     * Callbacks need to implement Kafka `Callback` interface.
     * The callbacks are invoked in the internal producer background I/O thread, so:
-        * They are invoked in sequence, so they run in the order the records were sent.
+        * They are invoked in sequence, so they run in the order the records were sent within one partition.
         * When the thread is executing them, it is not sending data, so do not perform any lengthy, blocking operations.
 
 ## 4. Configuration
@@ -115,7 +115,7 @@ Producer can choose to receive acknowledgement of data writes:
       response and can retry sending the message.
     * The messages can still be lost if they were acknowledged, but the leader crashed and there was no replication.
 * `acks = all`:
-    * Producer will wait for acknowledgements from all - leader and in-sync replicas.
+    * Producer will wait for acknowledgements from all in-sync replicas (the leader is one of them).
 
 Since Kafka 3.0 the default setting is `acks = all`.
 
@@ -131,7 +131,7 @@ There can be multiple problems with `acks = all`:
 * **In-flight requests** - at most N unanswered requests per broker (`max.in.flight.requests.per.connection`, 5 by
   default). If the replication is slow, the responses will be slow, producer reaches the cap and waits.
 * **Memory** - records waiting to be sent sit in a buffer (`buffer.memory`). If the producer falls behind and the buffer
-  fills, `send()` blocks in your thread and after `max.block.ms` it throws.
+  fills, `send()` blocks in your thread and after `max.block.ms` it fails.
 
 So there could be a problem when responses are slow enough to hit the limits:
 
@@ -167,7 +167,9 @@ There are two main timeouts:
     * **How long the producer may block when calling `send()` and when explicitly requesting metadata via
       `partitionsFor()`.**
     * This may block when producer buffer is full or when metadata is not available.
-    * Timeout is thrown when this is reached.
+    * Exception:
+        * Synchronous sending - timeout wrapped in `ExecutionException` is thrown.
+        * Asynchronous sending - the exception is passed to the callback.
 * `delivery.timeout.ms`
     * **The `send()` call already returned the `Future` object, the record is ready for sending = it is placed in a
       batch**.
@@ -187,13 +189,13 @@ This means that:
   Focus on handling non-retryable errors.**
 * **The producer will keep trying util the `delivery.timeout.ms` is reached (unless you limit or turn off retries).**
 
-## 4.3 Batching
+### 4.3 Batching
 
 Setting `batch.size` controls the amount of memory in bytes that will be used for each batch. Setting too large value
 will not delay in sending messages because there is also `linger.ms` or, if not set, the producer will send even
 one-message batches. However, it will use more memory.
 
-### Ordering guarantees
+### 4.4 Ordering guarantees
 
 **Apache Kafka preserves the order of messages within one partition.**
 
@@ -209,3 +211,51 @@ So you set:
 * Retries for reliability.
 * So: you get at-least-once, but you can get duplicates.
 * So: it's good to also set `enable.idempotence=true`.
+
+## 5. Errors
+
+### 5.1 Errors thrown by `send()` itself
+
+These are the errors thrown in the sending thread regardless of whether you send sync or async:
+
+* `SerializationException` - key or value can't be serialized.
+* A producer is already closed or a thread was interrupted.
+
+These are bugs or shutdown. Don't retry, fail the operation that was sending.
+
+### 5.2 Non-retriable errors
+
+Depending on how you send:
+
+* Synchronous using `Future.get()`: you will get them wrapped in `ExecutionException`.
+* Asynchronous: they will get passed to the callback invoked by the producer's background thread.
+
+Examples:
+
+* `RecordTooLargeException` - this is checked in `send()` before batching, but goes to the callback.
+* `InvalidTopicException`, `AuthorizationException`, `AuthenticationException`.
+
+The data or the setup is wrong. Log and alert, keep the record somewhere so that it can be replayed once the issue is
+fixed.
+
+### 5.3 Timeouts
+
+Same mechanism of passing as above.
+
+The exception is `TimeoutException`, happens:
+
+* After `max.block.ms` - there was no metadata or no buffer space while `send()` was blocking.
+* After `delivery.timeout.ms` - the retriable errors (leader change, `NOT_ENOUGH_REPLICAS`, network) never cleared in
+  time.
+
+The cluster is down or overloaded. One trap here: after a delivery timeout, the record may already be in the log,
+because only the acknowledgement was lost. If you resend it yourself you can create a duplicate, so the consumer has to
+be idempotent.
+
+### 5.4 In general
+
+If you are doing asynchronous sending, the callback must not block, so:
+
+* The callback only records the failure (logs, marks a status, hands it to another thread).
+* If losing a record is unacceptable, use the outbox pattern where the record stays in the database until Kafka
+  acknowledged it.
